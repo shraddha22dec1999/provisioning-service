@@ -12,12 +12,13 @@ spring:
       ddl-auto: update
     open-in-view: false
 portal:
+  # Every call to another portal service goes through the BFF (self-service-portal gateway).
+  bff:
+    url: ${BFF_URL:http://localhost:8080}
+  # Shared secret the BFF requires on /internal calls. Set a strong value outside local development.
+  internal-token: ${INTERNAL_TOKEN:local-dev-internal-token}
   opa:
     url: ${OPA_URL:http://localhost:8181}
-  audit:
-    url: ${AUDIT_URL:http://localhost:8084}
-  notification:
-    url: ${NOTIFICATION_URL:http://localhost:8085}
 management:
   endpoints:
     web:

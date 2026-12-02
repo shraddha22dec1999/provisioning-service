@@ -22,7 +22,7 @@ public class ProvisioningController {
         }
     }
 
-    /** Called by the request service after the last approval. Not exposed through the gateway. */
+    /** Called by the request service (through the BFF) after the last approval. Browsers cannot reach /internal paths. */
     @PostMapping("/internal/provisioning/jobs")
     public JobView grant(@Valid @RequestBody GrantRequest r) {
         return JobView.of(service.grant(r));

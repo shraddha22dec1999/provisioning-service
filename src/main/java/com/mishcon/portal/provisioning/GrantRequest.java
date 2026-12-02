@@ -3,7 +3,6 @@ package com.mishcon.portal.provisioning;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
-import java.util.Map;
 
 /** What the request service sends once the last approval is in. */
 public record GrantRequest(
@@ -17,6 +16,6 @@ public record GrantRequest(
         @Min(0) @Max(30) int days,
         /** Optional. For an approved OPA change: the data path, for example catalogs/iam_catalogue/visible_to. */
         String opaPath,
-        /** Optional. The new value for opaPath. */
-        Map<String, Object> opaValue) {
+        /** Optional. The new value for opaPath: any JSON (object, array, string...). */
+        Object opaValue) {
 }
