@@ -3,7 +3,10 @@
 Gives and removes access through connectors, runs the expiry job and publishes approved OPA changes. Part of the self service portal. Runs on port 8083.
 
 The UI never calls this service directly: every call comes through the BFF
-(`self-service-portal`). The request service calls `POST /internal/provisioning/jobs` through the BFF. It writes audit entries and notifications through the BFF.
+(`self-service-portal`). It grants access when the request service publishes `portal.provisioning.requested` (Kafka), and
+reports each grant, retry and revocation on `portal.provisioning.completed`. A repeated request for
+the same requestId re-publishes the existing outcome instead of granting twice. Audit entries and
+notifications go out as Kafka events. Needs Kafka: `KAFKA_BOOTSTRAP_SERVERS` (default `localhost:9092`).
 
 ## Build and run
 

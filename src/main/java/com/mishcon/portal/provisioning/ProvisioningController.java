@@ -1,6 +1,5 @@
 package com.mishcon.portal.provisioning;
 
-import jakarta.validation.Valid;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -20,12 +19,6 @@ public class ProvisioningController {
             return new JobView(j.id, j.requestId, j.connector, j.capability, j.optionName, j.status.name(),
                     j.message, j.createdAt, j.expiresAt);
         }
-    }
-
-    /** Called by the request service (through the BFF) after the last approval. Browsers cannot reach /internal paths. */
-    @PostMapping("/internal/provisioning/jobs")
-    public JobView grant(@Valid @RequestBody GrantRequest r) {
-        return JobView.of(service.grant(r));
     }
 
     @GetMapping("/api/v1/provisioning/jobs")

@@ -3,6 +3,9 @@ package com.mishcon.portal.provisioning;
 import com.mishcon.portal.common.ApiException;
 import com.mishcon.portal.common.EventPublisher;
 import com.mishcon.portal.common.OpaClient;
+import com.mishcon.portal.common.events.ProvisioningCompleted;
+import com.mishcon.portal.common.events.ProvisioningRequested;
+import com.mishcon.portal.common.events.Topics;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -46,6 +49,24 @@ public class ProvisioningService {
         return from.atZone(ZoneOffset.UTC).plusMonths(r.months()).plusDays(r.days()).toInstant();
     }
 
+    /**
+     * Handles a {@link ProvisioningRequested} event. Idempotent per request: when a job already
+     * exists (the request service re-sent the event, or Kafka redelivered it) the latest outcome is
+     * published again instead of granting twice.
+     */
+    @Transactional
+    public Job onRequested(ProvisioningRequested e) {
+        List<Job> existing = jobs.findByRequestIdOrderByIdDesc(e.requestId());
+        if (!existing.isEmpty()) {
+            Job latest = existing.get(0);
+            log.info("{} already provisioned (job {}, {}); re-publishing the result", e.requestId(), latest.id, latest.status);
+            publishCompleted(latest);
+            return latest;
+        }
+        return grant(new GrantRequest(e.requestId(), e.catalogueId(), e.capability(), e.option(), e.requester(),
+                e.permanent(), e.months(), e.days(), e.opaPath(), e.opaValue()));
+    }
+
     @Transactional
     public Job grant(GrantRequest r) {
         Job j = new Job();
@@ -80,6 +101,7 @@ public class ProvisioningService {
                 r.requestId(), saved.message);
         events.notify(r.requester(), "Access " + (saved.status == Job.Status.SUCCEEDED ? "granted" : "failed"),
                 r.requestId() + ": " + saved.message);
+        publishCompleted(saved);
         return saved;
     }
 
@@ -110,7 +132,15 @@ public class ProvisioningService {
         j.status = Job.Status.REVOKED;
         events.audit("provisioner", "access.revoked", requestId, j.message);
         events.notify(j.requester, "Access removed", requestId + ": " + j.message);
-        return jobs.save(j);
+        Job saved = jobs.save(j);
+        publishCompleted(saved);
+        return saved;
+    }
+
+    /** Tells the request service how a job ended. Sent after the job is committed. */
+    private void publishCompleted(Job j) {
+        events.publish(Topics.PROVISIONING_COMPLETED, j.requestId, new ProvisioningCompleted(EventPublisher.newId(),
+                Instant.now(), j.requestId, j.id, ProvisioningCompleted.Status.valueOf(j.status.name()), j.message, j.expiresAt));
     }
 
     /** Every hour: take away access whose end date has passed. */
