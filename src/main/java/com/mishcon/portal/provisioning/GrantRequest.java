@@ -4,7 +4,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 
-/** What the request service sends once the last approval is in. */
+/** What to grant. Built from a ProvisioningRequested event, and stored on each job so it can be retried. */
 public record GrantRequest(
         @NotBlank String requestId,
         @NotBlank String catalogueId,
