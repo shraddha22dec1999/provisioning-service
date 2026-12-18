@@ -3,6 +3,7 @@ package com.mishcon.portal.provisioning;
 import com.mishcon.portal.common.ApiException;
 import com.mishcon.portal.common.EventPublisher;
 import com.mishcon.portal.common.OpaClient;
+import com.mishcon.portal.common.events.PersonChange;
 import com.mishcon.portal.common.events.ProvisioningCompleted;
 import com.mishcon.portal.common.events.ProvisioningRequested;
 import com.mishcon.portal.common.events.Topics;
@@ -11,7 +12,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -64,7 +69,7 @@ public class ProvisioningService {
             return latest;
         }
         return grant(new GrantRequest(e.requestId(), e.catalogueId(), e.capability(), e.option(), e.requester(),
-                e.permanent(), e.months(), e.days(), e.opaPath(), e.opaValue()));
+                e.permanent(), e.months(), e.days(), e.opaPath(), e.opaValue(), e.person()));
     }
 
     @Transactional
@@ -80,7 +85,14 @@ public class ProvisioningService {
             throw new IllegalStateException(e);
         }
         try {
-            if (r.opaPath() != null && !r.opaPath().isBlank()) {
+            if (r.person() != null && r.person().action() == PersonChange.Action.JOIN) {
+                j.connector = "directory";
+                j.requester = r.person().id();
+                j.message = join(r);
+            } else if (r.person() != null) {
+                j.connector = "portal";
+                j.message = leave(r);
+            } else if (r.opaPath() != null && !r.opaPath().isBlank()) {
                 opa.putData(r.opaPath(), r.opaValue());
                 j.connector = "opa";
                 j.message = "Published " + r.opaPath() + " to OPA";
@@ -97,10 +109,12 @@ public class ProvisioningService {
             j.message = e.getMessage();
         }
         Job saved = jobs.save(j);
-        events.audit("provisioner", "access." + (saved.status == Job.Status.SUCCEEDED ? "granted" : "failed"),
-                r.requestId(), saved.message);
-        events.notify(r.requester(), "Access " + (saved.status == Job.Status.SUCCEEDED ? "granted" : "failed"),
-                r.requestId() + ": " + saved.message);
+        events.audit("provisioner", auditAction(r, saved), r.requestId(), saved.message);
+        // request-service tells the people concerned when a joiner or leaver change is done.
+        if (r.person() == null || saved.status == Job.Status.FAILED) {
+            events.notify(r.requester(), "Access " + (saved.status == Job.Status.SUCCEEDED ? "granted" : "failed"),
+                    r.requestId() + ": " + saved.message);
+        }
         publishCompleted(saved);
         return saved;
     }
@@ -125,6 +139,12 @@ public class ProvisioningService {
                 .orElseThrow(() -> ApiException.notFound("Active grant for " + requestId));
         try {
             GrantRequest r = json.readValue(j.requestJson, GrantRequest.class);
+            if (r.person() != null && r.person().action() == PersonChange.Action.LEAVE) {
+                throw ApiException.conflict("NOT_REVOCABLE", "A leaver change cannot be revoked");
+            }
+            if (r.person() != null) {
+                r = r.forUser(r.person().id(), BASELINE);
+            }
             j.message = connectorFor(r.capability()).revoke(r);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
@@ -135,6 +155,77 @@ public class ProvisioningService {
         Job saved = jobs.save(j);
         publishCompleted(saved);
         return saved;
+    }
+
+    /** access.granted or access.failed; person.onboarded or person.offboarded for joiners and leavers. */
+    static String auditAction(GrantRequest r, Job j) {
+        if (j.status == Job.Status.SUCCEEDED && r.person() != null) {
+            return r.person().action() == PersonChange.Action.JOIN ? "person.onboarded" : "person.offboarded";
+        }
+        return "access." + (j.status == Job.Status.SUCCEEDED ? "granted" : "failed");
+    }
+
+    static final String BASELINE = "accounts and mailbox, baseline groups and MFA";
+
+    /**
+     * A joiner: add them to the portal people and to their team (so they can sign in), then
+     * give them the baseline access. Safe to run again.
+     */
+    private String join(GrantRequest r) {
+        PersonChange p = r.person();
+        Map<String, Object> person = new LinkedHashMap<>();
+        person.put("name", p.name());
+        person.put("title", p.title());
+        person.put("team", p.team());
+        person.put("joined", String.valueOf(p.effectiveDate()));
+        opa.putData("people/" + p.id(), person);
+        List<String> members = new ArrayList<>(strings(opa.getData("teams/" + p.team() + "/members")));
+        if (!members.contains(p.id())) {
+            members.add(p.id());
+            opa.putData("teams/" + p.team() + "/members", members);
+        }
+        String granted = connectorFor(r.capability()).grant(r.forUser(p.id(), BASELINE));
+        return "Onboarded " + p.name() + " (" + p.id() + ") to team " + p.team() + ". " + granted;
+    }
+
+    /**
+     * A leaver: mark them as left (they can no longer sign in, raise or approve requests), take
+     * them off every team, then revoke every access grant they hold. Safe to run again.
+     */
+    @SuppressWarnings("unchecked")
+    private String leave(GrantRequest r) {
+        PersonChange p = r.person();
+        List<String> leavers = new ArrayList<>(strings(opa.getData("platform/leavers")));
+        if (!leavers.contains(p.id())) {
+            leavers.add(p.id());
+            opa.putData("platform/leavers", leavers);
+        }
+        opa.putData("people/" + p.id() + "/left", String.valueOf(p.effectiveDate()));
+        List<String> removedFrom = new ArrayList<>();
+        Object teams = opa.getData("teams");
+        if (teams instanceof Map<?, ?> all) {
+            for (Map.Entry<String, Object> t : ((Map<String, Object>) all).entrySet()) {
+                Object m = t.getValue() instanceof Map<?, ?> team ? team.get("members") : null;
+                List<String> members = new ArrayList<>(strings(m));
+                if (members.remove(p.id())) {
+                    opa.putData("teams/" + t.getKey() + "/members", members);
+                    removedFrom.add(t.getKey());
+                }
+            }
+        }
+        int revoked = 0;
+        for (Job held : jobs.findByRequesterAndStatus(p.id(), Job.Status.SUCCEEDED)) {
+            if ("opa".equals(held.connector) || "portal".equals(held.connector)) continue;
+            revoke(held.requestId);
+            revoked++;
+        }
+        return "Offboarded " + p.name() + " (" + p.id() + "): marked as left, removed from "
+                + (removedFrom.isEmpty() ? "no team" : "team " + String.join(", ", removedFrom)) + ", "
+                + revoked + " access grant(s) revoked";
+    }
+
+    private static List<String> strings(Object o) {
+        return o instanceof Collection<?> c ? c.stream().map(String::valueOf).toList() : List.of();
     }
 
     /** Tells the request service how a job ended. Sent after the job is committed. */
