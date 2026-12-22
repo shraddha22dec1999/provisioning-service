@@ -3,6 +3,7 @@ package com.mishcon.portal.provisioning;
 import com.mishcon.portal.common.ApiException;
 import com.mishcon.portal.common.EventPublisher;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -149,6 +150,128 @@ public class LocalDirectoryService {
         memberships.delete(membership);
         events.audit(request.requester(), "directory.member.removed", request.requestId(),
                 "Removed " + username + " from local directory group " + group.name);
+    }
+
+    // ---- KTs scheduled by joiner and leaver journeys ------------------------------
+
+    public record JourneyKtView(String name, String attendee, String trainer, LocalDate dueDate, String kind,
+                                String status, String evidence, String updatedBy, Instant updatedAt) {}
+
+    /**
+     * Schedules a KT for {@code attendee}. One record per person and KT: a KT the person already
+     * completed stays complete, and is linked to the journey so it shows there.
+     */
+    @Transactional
+    public JourneyKtView scheduleKt(String attendee, String ktName, String trainer, LocalDate dueDate,
+                                    String journeyRequestId, DirectoryKnowledgeTransfer.Kind kind) {
+        String user = required(attendee, "username", 256);
+        String kt = required(ktName, "KT name", 128);
+        DirectoryKnowledgeTransfer record = knowledgeTransfers
+                .findByUserCanonicalNameAndKtCanonicalName(canonical(user, "username", 256), canonical(kt, "KT name", 128))
+                .orElseGet(DirectoryKnowledgeTransfer::new);
+        if (record.id == null) {
+            record.username = user;
+            record.userCanonicalName = canonical(user, "username", 256);
+            record.ktName = kt;
+            record.ktCanonicalName = canonical(kt, "KT name", 128);
+            record.updatedBy = "provisioner";
+            record.updatedAt = Instant.now();
+        }
+        record.kind = kind;
+        record.trainer = trainer;
+        record.dueDate = dueDate;
+        record.journeyRequestId = journeyRequestId;
+        record.cancelledAt = null;
+        DirectoryKnowledgeTransfer saved = knowledgeTransfers.save(record);
+        events.audit("provisioner", "journey.kt_scheduled", journeyRequestId,
+                kt + " for " + user + " with " + trainer + ", due " + dueDate);
+        return journeyView(saved);
+    }
+
+    @Transactional(readOnly = true)
+    public List<JourneyKtView> journeyKts(String journeyRequestId) {
+        return knowledgeTransfers.findByJourneyRequestIdOrderByDueDateAscIdAsc(journeyRequestId).stream()
+                .map(LocalDirectoryService::journeyView).toList();
+    }
+
+    /** Marks a journey's KT complete (with evidence) or open again. */
+    @Transactional
+    public JourneyKtView completeJourneyKt(String journeyRequestId, String ktName, boolean completed,
+                                           String evidence, String actor) {
+        DirectoryKnowledgeTransfer record = knowledgeTransfers.findByJourneyRequestIdOrderByDueDateAscIdAsc(journeyRequestId)
+                .stream().filter(k -> k.ktName.equalsIgnoreCase(ktName == null ? "" : ktName.trim())).findFirst()
+                .orElseThrow(() -> ApiException.notFound("KT " + ktName + " on " + journeyRequestId));
+        if (record.cancelledAt != null) {
+            throw ApiException.conflict("KT_CANCELLED", record.ktName + " was cancelled");
+        }
+        String proof = evidence == null ? "" : evidence.trim();
+        if (completed && proof.isBlank()) {
+            throw ApiException.badRequest("EVIDENCE_REQUIRED", "Say how it was done: a session date, recording or PeopleHub reference");
+        }
+        record.completed = completed;
+        record.evidence = proof;
+        record.updatedBy = required(actor, "actor", 256);
+        record.updatedAt = Instant.now();
+        DirectoryKnowledgeTransfer saved = knowledgeTransfers.save(record);
+        events.audit(actor, completed ? "directory.kt.completed" : "directory.kt.reopened", journeyRequestId,
+                (completed ? "Marked " : "Reopened ") + record.ktName + " for " + record.username);
+        return journeyView(saved);
+    }
+
+    /** A leaver's own KTs that have not happened are cancelled: they will not attend them. */
+    @Transactional
+    public int cancelOpenKtsOf(String username, String leaverRequestId) {
+        List<DirectoryKnowledgeTransfer> open = knowledgeTransfers
+                .findByUserCanonicalNameAndCompletedFalseAndCancelledAtIsNull(canonical(username, "username", 256));
+        open.forEach(k -> {
+            k.cancelledAt = Instant.now();
+            k.updatedBy = "provisioner";
+            k.updatedAt = Instant.now();
+            events.audit("provisioner", "directory.kt.cancelled", leaverRequestId,
+                    "Cancelled " + k.ktName + " for leaver " + username);
+        });
+        knowledgeTransfers.saveAll(open);
+        return open.size();
+    }
+
+    /** The KTs {@code username} still needs before joining {@code groupName}. */
+    @Transactional(readOnly = true)
+    public List<String> incompleteKts(String groupName, String username) {
+        DirectoryGroup group = requireGroup(groupName);
+        String userKey = canonical(username, "username", 256);
+        return group.requiredKts.stream()
+                .filter(kt -> knowledgeTransfers.findByUserCanonicalNameAndKtCanonicalName(userKey, canonical(kt, "KT name", 128))
+                        .map(k -> !k.completed).orElse(true))
+                .toList();
+    }
+
+    private static JourneyKtView journeyView(DirectoryKnowledgeTransfer k) {
+        String status = k.cancelledAt != null ? "CANCELLED" : k.completed ? "COMPLETED" : "SCHEDULED";
+        return new JourneyKtView(k.ktName, k.username, k.trainer, k.dueDate, k.kind == null ? null : k.kind.name(),
+                status, k.evidence, k.updatedBy, k.updatedAt);
+    }
+
+    /** What a leaver's directory clean-up did. Groups they own are reported, not changed: a person decides the new owner. */
+    public record LeaverCleanup(List<String> removedFrom, List<String> stillOwned) {}
+
+    /** Leaver: removes every membership the person has, timed or permanent, in one go. */
+    @Transactional
+    public LeaverCleanup removeAllMembershipsOf(String username, String requestId) {
+        String userKey = canonical(username, "username", 256);
+        List<DirectoryMembership> all = memberships.findAllByUserCanonicalNameOrderByGroupCanonicalNameAsc(userKey);
+        memberships.deleteAll(all);
+        List<String> removedFrom = all.stream().map(m -> m.groupName).toList();
+        for (String group : removedFrom) {
+            events.audit("provisioner", "directory.member.removed", requestId,
+                    "Removed leaver " + username + " from local directory group " + group);
+        }
+        List<String> stillOwned = groups.findAllByOwnerCanonicalNameOrderByCanonicalNameAsc(userKey).stream()
+                .map(g -> g.name).toList();
+        if (!stillOwned.isEmpty()) {
+            events.audit("provisioner", "directory.group.owner_leaving", requestId,
+                    "Leaver " + username + " still owns " + String.join(", ", stillOwned) + "; choose a new owner");
+        }
+        return new LeaverCleanup(removedFrom, stillOwned);
     }
 
     @Transactional(noRollbackFor = ApiException.class)

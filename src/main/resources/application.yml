@@ -30,6 +30,9 @@ portal:
   internal-token: ${INTERNAL_TOKEN:local-dev-internal-token}
   opa:
     url: ${OPA_URL:http://localhost:8181}
+  # Local demo: the team directory groups the joiner plans use, with their current members.
+  demo-data:
+    enabled: ${DEMO_DATA_ENABLED:false}
 management:
   endpoints:
     web:

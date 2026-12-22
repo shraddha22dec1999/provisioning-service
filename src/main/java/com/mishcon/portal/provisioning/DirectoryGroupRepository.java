@@ -7,4 +7,5 @@ import org.springframework.data.jpa.repository.JpaRepository;
 interface DirectoryGroupRepository extends JpaRepository<DirectoryGroup, Long> {
     Optional<DirectoryGroup> findByCanonicalName(String canonicalName);
     List<DirectoryGroup> findAllByOrderByCanonicalNameAsc();
+    List<DirectoryGroup> findAllByOwnerCanonicalNameOrderByCanonicalNameAsc(String ownerCanonicalName);
 }

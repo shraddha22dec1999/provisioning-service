@@ -1,7 +1,9 @@
 package com.mishcon.portal.provisioning;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Instant;
 import java.util.List;
@@ -10,7 +12,7 @@ import org.junit.jupiter.api.Test;
 class ProvisioningTest {
     private static GrantRequest req(boolean permanent, int months, int days) {
         return new GrantRequest("REQ-1001", "iam_catalogue", "Grant repository access", "Read access",
-                "shraddha", permanent, months, days, null, null, null, null, null, null, null, null, null);
+                "shraddha", permanent, months, days, null, null, null, null, null, null, null, null, null, null, null);
     }
 
     @Test
@@ -25,15 +27,16 @@ class ProvisioningTest {
     }
 
     @Test
-    void lifecycleJourneysUseTheLocalLifecycleConnector() {
-        Connector connector = new Connectors().directory(new LocalDirectoryService(
-                null, null, null, null));
-        GrantRequest joiner = new GrantRequest("REQ-2001", "people_lifecycle_catalogue",
-                "Joiner journey", "Start joiner onboarding", "hr", true, 0, 0,
-                null, null, null, null, null, null, null, List.of(), null);
+    void journeysAreNotDirectoryChanges() {
+        Connector directory = new Connectors().directory(new LocalDirectoryService(null, null, null, null));
+        assertFalse(directory.supports("Joiner journey"));
+        assertFalse(directory.supports("Leaver journey"));
+        assertTrue(directory.supports("Add member to AD group"));
+    }
 
-        assertEquals("directory-local", connector.name());
-        assertEquals("Started joiner onboarding for hr in the local lifecycle simulator",
-                connector.grant(joiner));
+    @Test
+    void handoverKtsNameTheLeaver() {
+        assertEquals("Handover from shreya: Open work", JourneyPlanner.handoverName("shreya", "Open work"));
+        assertEquals(128, JourneyPlanner.handoverName("shreya", "x".repeat(200)).length());
     }
 }

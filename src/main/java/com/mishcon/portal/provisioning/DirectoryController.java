@@ -22,9 +22,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/provisioning/directory")
 public class DirectoryController {
     private final LocalDirectoryService directory;
+    private final ProvisioningService provisioning;
 
-    public DirectoryController(LocalDirectoryService directory) {
+    public DirectoryController(LocalDirectoryService directory, ProvisioningService provisioning) {
         this.directory = directory;
+        this.provisioning = provisioning;
     }
 
     public record RegisterGroupRequest(@NotBlank @Size(max = 128) String name,
@@ -68,6 +70,11 @@ public class DirectoryController {
     public LocalDirectoryService.KnowledgeTransferView updateKnowledgeTransfer(
             @PathVariable String username, @PathVariable String ktName,
             @Valid @RequestBody KnowledgeTransferUpdate input, @RequestHeader("X-User") String actor) {
-        return directory.updateKnowledgeTransfer(username, ktName, input.completed(), input.evidence(), actor);
+        LocalDirectoryService.KnowledgeTransferView kt =
+                directory.updateKnowledgeTransfer(username, ktName, input.completed(), input.evidence(), actor);
+        if (input.completed()) {
+            provisioning.grantWaitingMemberships(username);
+        }
+        return kt;
     }
 }

@@ -101,6 +101,6 @@ class LocalDirectoryServiceTest {
     private static GrantRequest request() {
         return new GrantRequest("REQ-1001", "iam_catalogue", "Add member to AD group", "Add a member",
                 "approver", true, 0, 0, null, null, null, null, "Engineering-Secure", null,
-                "New.Joiner", List.of(), null);
+                "New.Joiner", List.of(), null, null, null);
     }
 }

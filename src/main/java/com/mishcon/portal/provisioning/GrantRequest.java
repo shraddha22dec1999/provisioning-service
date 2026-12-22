@@ -4,6 +4,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 
 /** What to grant. Built from a ProvisioningRequested event, and stored on each job so it can be retried. */
@@ -26,5 +27,9 @@ public record GrantRequest(
         String directoryGroupDescription,
         String directoryTargetUser,
         List<String> directoryRequiredKts,
-        Instant expiresAt) {
+        Instant expiresAt,
+        /** The requester's backup owner: who a leaver hands over to. */
+        String backupOwner,
+        /** Joiner: start date. Leaver: last working day. */
+        LocalDate journeyDate) {
 }

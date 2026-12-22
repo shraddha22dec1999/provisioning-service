@@ -54,21 +54,10 @@ class Connectors {
 
             public boolean supports(String capability) {
                 String c = capability.toLowerCase(Locale.ROOT);
-                return c.contains("ad group") || c.contains("joiner") || c.contains("member")
-                        || c.contains("leaver journey");
+                return c.contains("ad group") || c.contains("member");
             }
 
             public String grant(GrantRequest r) {
-                if (r.capability().equalsIgnoreCase("Joiner journey")) {
-                    log.info("[directory-local] START JOINER {} for {}", r.option(), r.requester());
-                    return "Started joiner onboarding for " + r.requester()
-                            + " in the local lifecycle simulator";
-                }
-                if (r.capability().equalsIgnoreCase("Leaver journey")) {
-                    log.info("[directory-local] SCHEDULE LEAVER {} for {}", r.option(), r.requester());
-                    return "Scheduled removal of all access for " + r.requester()
-                            + " on " + r.expiresAt() + " in the local lifecycle simulator";
-                }
                 if (r.capability().equalsIgnoreCase("Create an AD group")) {
                     if (r.option().equalsIgnoreCase("Change group owner")) {
                         directory.changeOwner(r);
@@ -87,16 +76,11 @@ class Connectors {
                     return "Added " + r.directoryTargetUser() + " to " + r.directoryGroupName()
                             + " in the local directory simulator";
                 }
-                log.info("[directory-local] Simulated joiner action {} for {}", r.option(), r.requester());
-                return "Simulated joiner action " + r.option() + " for " + r.requester();
+                log.info("[directory-local] {} / {} for {}", r.capability(), r.option(), r.requester());
+                return "Recorded " + r.option() + " for " + r.requester() + " in the local directory simulator";
             }
 
             public String revoke(GrantRequest r) {
-                if (r.capability().equalsIgnoreCase("Leaver journey")) {
-                    log.info("[directory-local] AD-HOC REVOKE leaver for {}", r.requester());
-                    return "Removed all access for " + r.requester()
-                            + " in the local lifecycle simulator";
-                }
                 if (r.capability().equalsIgnoreCase("Add member to AD group")) {
                     directory.removeMember(r);
                     return "Removed " + r.directoryTargetUser() + " from " + r.directoryGroupName()
@@ -104,6 +88,29 @@ class Connectors {
                 }
                 log.info("[directory-local] REVOKE {} / {} from {}", r.capability(), r.option(), r.requester());
                 return "Revoked " + r.option() + " from " + r.requester() + " (directory-local)";
+            }
+        };
+    }
+
+    /**
+     * Joiner and leaver journeys. Granting one schedules its KTs (onboarding for a joiner, handover
+     * for a leaver). A leaver's access removal is done by ProvisioningService, not here.
+     */
+    @Bean @Order(3)
+    Connector lifecycle(JourneyPlanner planner) {
+        return new Connector() {
+            public String name() { return "lifecycle"; }
+
+            public boolean supports(String capability) {
+                return capability.equalsIgnoreCase(JourneyPlanner.JOINER) || capability.equalsIgnoreCase(JourneyPlanner.LEAVER);
+            }
+
+            public String grant(GrantRequest r) {
+                return r.capability().equalsIgnoreCase(JourneyPlanner.JOINER) ? planner.startJoiner(r) : planner.startLeaver(r);
+            }
+
+            public String revoke(GrantRequest r) {
+                return "Closed " + r.capability().toLowerCase(Locale.ROOT) + " for " + r.requester();
             }
         };
     }

@@ -8,4 +8,6 @@ public interface JobRepository extends JpaRepository<Job, Long> {
     List<Job> findByRequestIdOrderByIdDesc(String requestId);
 
     List<Job> findByStatusAndExpiresAtBefore(Job.Status status, Instant time);
+
+    List<Job> findByStatusOrderByIdAsc(Job.Status status);
 }
