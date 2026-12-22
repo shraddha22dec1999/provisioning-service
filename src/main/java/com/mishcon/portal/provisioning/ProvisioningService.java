@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,6 +51,7 @@ public class ProvisioningService {
     }
 
     static Instant expiry(GrantRequest r, Instant from) {
+        if (r.expiresAt() != null) return r.expiresAt();
         if (r.permanent()) return null;
         return from.atZone(ZoneOffset.UTC).plusMonths(r.months()).plusDays(r.days()).toInstant();
     }
@@ -69,7 +71,10 @@ public class ProvisioningService {
             return latest;
         }
         return grant(new GrantRequest(e.requestId(), e.catalogueId(), e.capability(), e.option(), e.requester(),
-                e.permanent(), e.months(), e.days(), e.opaPath(), e.opaValue(), e.person()));
+                e.permanent(), e.months(), e.days(), e.cmdbCiId(), e.freshserviceServiceItemId(),
+                e.opaPath(), e.opaValue(), e.directoryGroupName(),
+                e.directoryGroupDescription(), e.directoryTargetUser(), e.directoryRequiredKts(), e.expiresAt(),
+                e.person()));
     }
 
     @Transactional
@@ -109,10 +114,19 @@ public class ProvisioningService {
             j.message = e.getMessage();
         }
         Job saved = jobs.save(j);
-        events.audit("provisioner", auditAction(r, saved), r.requestId(), saved.message);
+        String capability = r.capability().toLowerCase(Locale.ROOT);
+        boolean directoryAction = r.person() == null && (capability.contains("ad group") || capability.contains("member")
+                || capability.contains("joiner journey") || capability.contains("leaver journey"));
+        boolean succeeded = saved.status == Job.Status.SUCCEEDED;
+        events.audit("provisioner", directoryAction
+                        ? "directory.action." + (succeeded ? "completed" : "failed")
+                        : auditAction(r, saved),
+                r.requestId(), saved.message);
         // request-service tells the people concerned when a joiner or leaver change is done.
-        if (r.person() == null || saved.status == Job.Status.FAILED) {
-            events.notify(r.requester(), "Access " + (saved.status == Job.Status.SUCCEEDED ? "granted" : "failed"),
+        if (r.person() == null || !succeeded) {
+            events.notify(r.requester(), directoryAction
+                            ? "Directory change " + (succeeded ? "completed" : "failed")
+                            : "Access " + (succeeded ? "granted" : "failed"),
                     r.requestId() + ": " + saved.message);
         }
         publishCompleted(saved);
