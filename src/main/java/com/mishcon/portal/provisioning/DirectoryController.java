@@ -33,10 +33,22 @@ public class DirectoryController {
                                        @Size(max = 5000) List<@NotBlank @Size(max = 256) String> members) {}
     public record KnowledgeTransferUpdate(@NotNull Boolean completed,
                                           @Size(max = 1000) String evidence) {}
+    public record EnsureProductGroupRequest(@NotBlank @Size(max = 128) String name) {}
 
     @GetMapping("/groups")
     public List<LocalDirectoryService.GroupView> groups(@RequestParam(required = false) String q) {
         return directory.groups(q);
+    }
+
+    @GetMapping("/internal/groups/{groupName}/owner")
+    public LocalDirectoryService.GroupOwnerView groupOwner(@PathVariable String groupName) {
+        return directory.groupOwner(groupName);
+    }
+
+    @PostMapping("/internal/groups/ensure")
+    public LocalDirectoryService.GroupOwnerView ensureProductGroup(
+            @Valid @RequestBody EnsureProductGroupRequest input) {
+        return directory.ensureProductGroup(input.name());
     }
 
     /** Register an existing group in the local simulator; this does not create an AD group. */

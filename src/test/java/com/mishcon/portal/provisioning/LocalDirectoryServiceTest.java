@@ -1,12 +1,14 @@
 package com.mishcon.portal.provisioning;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.mishcon.portal.common.ApiException;
 import com.mishcon.portal.common.EventPublisher;
 import com.mishcon.portal.common.HttpEventRelay;
+import com.mishcon.portal.common.ProductAccessGroups;
 import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -89,6 +91,88 @@ class LocalDirectoryServiceTest {
 
         assertEquals("New.Joiner", directory.members("engineering-secure").get(0).username());
         assertEquals("Engineering-Secure", directory.groupsForUser("NEW.JOINER").get(0).name());
+    }
+
+    @Test
+    void seedsProductAccessGroupsWithConfiguredOwner() {
+        directory.ensureProductGroups();
+
+        assertEquals("manpreet", groups.findByCanonicalName(
+                ProductAccessGroups.REPOSITORY_READERS.toLowerCase()).orElseThrow().ownerUsername);
+        assertEquals(ProductAccessGroups.ALL.size(), groups.count());
+    }
+
+    @Test
+    void productJoinerBaselineAddsReadMembershipsOnly() {
+        directory.ensureProductGroups();
+
+        directory.addProductBaselineMembership("shraddha");
+
+        assertEquals(ProductAccessGroups.baseline().size(), directory.groupsForUser("shraddha").size());
+        assertEquals(0, directory.groupsForUser("shraddha").stream()
+                .filter(group -> group.name().contains("Writers") || group.name().contains("Admins"))
+                .count());
+    }
+
+    @Test
+    void createsScopedProductGroupsWithConfiguredOwner() {
+        String groupName = ProductAccessGroups.resourceGroup("Repository", "product-api", "Writers");
+
+        LocalDirectoryService.GroupOwnerView owner = directory.ensureProductGroup(groupName);
+
+        assertEquals("manpreet", owner.owner());
+        assertEquals(groupName, directory.groups(groupName).get(0).name());
+    }
+
+    @Test
+    void scopedGroupsFollowTheAdminOfTheirRoleGroup() {
+        directory.ensureProductGroups();
+        String scoped = ProductAccessGroups.resourceGroup("Confluence", "Product Docs", "Writers");
+        assertEquals("manpreet", directory.ensureProductGroup(scoped).owner());
+
+        directory.changeOwner(ownerChange(ProductAccessGroups.CONFLUENCE_WRITERS, "aman"));
+
+        assertEquals("aman", directory.ensureProductGroup(scoped).owner());
+        assertEquals("OWNER_INHERITED", assertThrows(ApiException.class,
+                () -> directory.changeOwner(ownerChange(scoped, "shreya"))).code());
+    }
+
+    @Test
+    void aLeaverKeepsNoMemberships() {
+        directory.ensureProductGroups();
+        directory.addProductBaselineMembership("shraddha");
+        directory.addProductBaselineMembership("aman");
+
+        assertEquals(ProductAccessGroups.baseline().size(), directory.removeAllMemberships("shraddha"));
+
+        assertEquals(0, directory.groupsForUser("shraddha").size());
+        assertEquals(ProductAccessGroups.baseline().size(), directory.groupsForUser("aman").size());
+    }
+
+    private static GrantRequest ownerChange(String group, String owner) {
+        return new GrantRequest("REQ-1", "iam_catalogue", "Create an AD group", "Change group owner", "amit",
+                true, 0, 0, null, null, null, null, group, null, owner, List.of(), null, null);
+    }
+
+    @Test
+    void expiredMembershipCanBeRenewed() {
+        DirectoryGroup group = new DirectoryGroup();
+        group.name = "Engineering-Secure";
+        group.canonicalName = "engineering-secure";
+        groups.save(group);
+        DirectoryMembership membership = new DirectoryMembership();
+        membership.groupCanonicalName = group.canonicalName;
+        membership.groupName = group.name;
+        membership.username = "New.Joiner";
+        membership.userCanonicalName = "new.joiner";
+        membership.expiresAt = Instant.parse("2020-01-01T00:00:00Z");
+        memberships.save(membership);
+
+        directory.addMember(request(), null);
+
+        assertEquals(1, memberships.count());
+        assertNull(memberships.findByGroupCanonicalNameAndUserCanonicalName(
+                "engineering-secure", "new.joiner").orElseThrow().expiresAt);
     }
 
     private static DirectoryGroup groupWithRequiredKt() {

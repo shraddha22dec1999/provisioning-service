@@ -2,6 +2,7 @@ package com.mishcon.portal.provisioning;
 
 import com.mishcon.portal.common.ApiException;
 import com.mishcon.portal.common.EventPublisher;
+import com.mishcon.portal.common.ProductAccessGroups;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -9,6 +10,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
+import org.springframework.context.event.EventListener;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -36,6 +39,8 @@ public class LocalDirectoryService {
     public record KnowledgeTransferView(String name, boolean completed, String evidence, String updatedBy,
                                         Instant updatedAt) {}
     public record ExistingGroup(String name, String description, List<String> requiredKts, List<String> members) {}
+    public record GroupOwnerView(String owner) {}
+    public record ProductGroupView(String name, String description, String owner) {}
 
     @Transactional(readOnly = true)
     public List<GroupView> groups(String query) {
@@ -46,6 +51,51 @@ public class LocalDirectoryService {
                 .toList();
     }
 
+    @EventListener(ApplicationReadyEvent.class)
+    @Transactional
+    public void ensureProductGroups() {
+        for (ProductAccessGroups.Definition definition : ProductAccessGroups.ALL) {
+            String key = canonical(definition.name(), "group name", 128);
+            if (groups.findByCanonicalName(key).isPresent()) continue;
+            DirectoryGroup group = new DirectoryGroup();
+            group.name = definition.name();
+            group.canonicalName = key;
+            group.description = definition.description();
+            group.ownerUsername = ProductAccessGroups.DEFAULT_OWNER;
+            group.ownerCanonicalName = canonical(group.ownerUsername, "owner username", 256);
+            groups.save(group);
+        }
+    }
+
+    @Transactional
+    public GroupOwnerView ensureProductGroup(String name) {
+        String groupName = required(name, "group name", 128);
+        if (!groupName.startsWith("Product-")) {
+            throw ApiException.badRequest("BAD_PRODUCT_GROUP", "Only Product access groups can be created internally");
+        }
+        String key = canonical(groupName, "group name", 128);
+        String roleGroup = ProductAccessGroups.roleGroupOf(groupName);
+        String owner = roleGroup == null ? ProductAccessGroups.DEFAULT_OWNER
+                : groups.findByCanonicalName(canonical(roleGroup, "group name", 128))
+                        .map(g -> g.ownerUsername).orElse(ProductAccessGroups.DEFAULT_OWNER);
+        DirectoryGroup group = groups.findByCanonicalName(key).orElseGet(() -> {
+            DirectoryGroup created = new DirectoryGroup();
+            created.name = groupName;
+            created.canonicalName = key;
+            created.description = "Scoped Product access group: " + groupName;
+            created.ownerUsername = owner;
+            created.ownerCanonicalName = canonical(owner, "owner username", 256);
+            return groups.save(created);
+        });
+        // Scoped groups follow their role group, so changing its admin moves every later approval.
+        if (roleGroup != null && !owner.equals(group.ownerUsername)) {
+            group.ownerUsername = owner;
+            group.ownerCanonicalName = canonical(owner, "owner username", 256);
+            groups.save(group);
+        }
+        return new GroupOwnerView(group.ownerUsername);
+    }
+
     @Transactional(readOnly = true)
     public List<MemberView> members(String groupName) {
         DirectoryGroup group = requireGroup(groupName);
@@ -54,6 +104,53 @@ public class LocalDirectoryService {
                 .filter(m -> m.expiresAt == null || m.expiresAt.isAfter(now))
                 .map(m -> new MemberView(m.username, m.addedAt, m.expiresAt))
                 .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public GroupOwnerView groupOwner(String groupName) {
+        return new GroupOwnerView(requireGroup(groupName).ownerUsername);
+    }
+
+    /** The Product role groups and who administers (approves for) each one. */
+    @Transactional(readOnly = true)
+    public List<ProductGroupView> productRoleGroups() {
+        return ProductAccessGroups.ALL.stream()
+                .flatMap(d -> groups.findByCanonicalName(canonical(d.name(), "group name", 128)).stream())
+                .map(g -> new ProductGroupView(g.name, g.description, g.ownerUsername)).toList();
+    }
+
+    /** A leaver keeps no group access, including baseline groups that no request granted. */
+    @Transactional
+    public int removeAllMemberships(String username) {
+        List<DirectoryMembership> held = memberships
+                .findAllByUserCanonicalNameOrderByGroupCanonicalNameAsc(canonical(username, "username", 256));
+        memberships.deleteAll(held);
+        if (!held.isEmpty()) {
+            events.audit("system", "directory.member.removed", null,
+                    "Removed " + username + " from " + held.size() + " local directory group(s): has left");
+        }
+        return held.size();
+    }
+
+    /** For revocations: the membership may already be gone, for example because the person left. */
+    @Transactional
+    public void removeMemberIfPresent(GrantRequest request) {
+        String group = canonical(request.directoryGroupName(), "group name", 128);
+        String user = canonical(request.directoryTargetUser(), "target username", 256);
+        if (memberships.findByGroupCanonicalNameAndUserCanonicalName(group, user).isPresent()) {
+            removeMember(request);
+        }
+    }
+
+    @Transactional
+    public void addProductBaselineMembership(String username) {
+        for (String groupName : ProductAccessGroups.baseline()) {
+            DirectoryGroup group = requireGroup(groupName);
+            String userKey = canonical(username, "username", 256);
+            if (memberships.findByGroupCanonicalNameAndUserCanonicalName(group.canonicalName, userKey).isEmpty()) {
+                memberships.save(membership(group, username, null));
+            }
+        }
     }
 
     @Transactional(readOnly = true)
@@ -131,8 +228,19 @@ public class LocalDirectoryService {
             throw ApiException.conflict("KT_INCOMPLETE", "Required knowledge transfers are incomplete for "
                     + username + ": " + String.join(", ", incomplete));
         }
-        if (memberships.findByGroupCanonicalNameAndUserCanonicalName(group.canonicalName, userKey).isPresent()) {
-            throw ApiException.conflict("ALREADY_MEMBER", username + " is already a member of " + group.name);
+        var existing = memberships.findByGroupCanonicalNameAndUserCanonicalName(group.canonicalName, userKey);
+        if (existing.isPresent()) {
+            DirectoryMembership membership = existing.get();
+            if (membership.expiresAt == null || membership.expiresAt.isAfter(Instant.now())) {
+                throw ApiException.conflict("ALREADY_MEMBER", username + " is already a member of " + group.name);
+            }
+            membership.username = username;
+            membership.addedAt = Instant.now();
+            membership.expiresAt = expiresAt;
+            memberships.save(membership);
+            events.audit(request.requester(), "directory.member.added", request.requestId(),
+                    "Renewed " + username + "'s membership in local directory group " + group.name);
+            return;
         }
         memberships.save(membership(group, username, expiresAt));
         events.audit(request.requester(), "directory.member.added", request.requestId(),
@@ -154,6 +262,11 @@ public class LocalDirectoryService {
     @Transactional(noRollbackFor = ApiException.class)
     public void changeOwner(GrantRequest request) {
         DirectoryGroup group = requireGroup(request.directoryGroupName());
+        String roleGroup = ProductAccessGroups.roleGroupOf(group.name);
+        if (roleGroup != null) {
+            throw ApiException.badRequest("OWNER_INHERITED",
+                    group.name + " takes its admin from " + roleGroup + "; change the owner of that group instead");
+        }
         String owner = required(request.directoryTargetUser(), "new owner username", 256);
         group.ownerUsername = owner;
         group.ownerCanonicalName = canonical(owner, "new owner username", 256);
