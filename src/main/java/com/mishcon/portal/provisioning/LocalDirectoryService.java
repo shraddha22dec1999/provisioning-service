@@ -67,6 +67,25 @@ public class LocalDirectoryService {
         }
     }
 
+    /** Creates the group when it is not there yet. */
+    @Transactional
+    public void ensureGroup(String name, String description) {
+        String key = canonical(name, "group name", 128);
+        if (groups.findByCanonicalName(key).isPresent()) return;
+        DirectoryGroup group = new DirectoryGroup();
+        group.name = name;
+        group.canonicalName = key;
+        group.description = description;
+        groups.save(group);
+    }
+
+    @Transactional(readOnly = true)
+    public boolean isMember(String groupName, String username) {
+        return memberships.findByGroupCanonicalNameAndUserCanonicalName(canonical(groupName, "group name", 128),
+                        canonical(username, "username", 256))
+                .filter(m -> m.expiresAt == null || m.expiresAt.isAfter(Instant.now())).isPresent();
+    }
+
     @Transactional
     public GroupOwnerView ensureProductGroup(String name) {
         String groupName = required(name, "group name", 128);

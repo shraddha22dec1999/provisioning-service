@@ -52,6 +52,11 @@ public class ProvisioningService {
                 .orElseThrow(() -> new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "NO_CONNECTOR", "No connector for " + capability));
     }
 
+    Connector connectorFor(GrantRequest r) {
+        return connectors.stream().filter(c -> c.supports(r)).findFirst()
+                .orElseGet(() -> connectorFor(r.capability()));
+    }
+
     static Instant expiry(GrantRequest r, Instant from) {
         if (r.expiresAt() != null) return r.expiresAt();
         if (r.permanent()) return null;
@@ -105,8 +110,9 @@ public class ProvisioningService {
                 j.connector = "opa";
                 j.message = "Published " + r.opaPath() + " to OPA";
             } else {
-                Connector c = connectorFor(r.capability());
+                Connector c = connectorFor(r);
                 j.connector = c.name();
+                c.prepare(r).forEach(this::apply);
                 j.message = c.grant(r);
                 j.expiresAt = expiry(r, Instant.now());
             }
@@ -139,6 +145,25 @@ public class ProvisioningService {
         return saved;
     }
 
+    /** Ends or extends an earlier grant that this one takes over. */
+    private void apply(Connector.FollowUp f) {
+        Job earlier = jobs.findByRequestIdOrderByIdDesc(f.requestId()).stream()
+                .filter(x -> x.status == Job.Status.SUCCEEDED).findFirst().orElse(null);
+        if (earlier == null) return;
+        if (f.expiresAt() == null) {
+            revoke(f.requestId());
+            return;
+        }
+        try {
+            GrantRequest r = json.readValue(earlier.requestJson, GrantRequest.class);
+            connectorFor(r).extended(r, f.expiresAt());
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+        earlier.expiresAt = f.expiresAt();
+        publishCompleted(jobs.save(earlier));
+    }
+
     @Transactional
     public Job retry(long jobId) {
         Job old = jobs.findById(jobId).orElseThrow(() -> ApiException.notFound("Job"));
@@ -165,7 +190,7 @@ public class ProvisioningService {
             if (r.person() != null) {
                 r = r.forUser(r.person().id(), BASELINE);
             }
-            j.message = connectorFor(r.capability()).revoke(r);
+            j.message = connectorFor(r).revoke(r);
         } catch (JsonProcessingException e) {
             throw new IllegalStateException(e);
         }
@@ -238,15 +263,21 @@ public class ProvisioningService {
             }
         }
         int revoked = 0;
+        int kept = 0;
         for (Job held : jobs.findByRequesterAndStatus(p.id(), Job.Status.SUCCEEDED)) {
             if ("opa".equals(held.connector) || "portal".equals(held.connector)) continue;
+            if (connectors.stream().anyMatch(c -> c.name().equals(held.connector) && !c.endsWhenPersonLeaves(held.capability))) {
+                kept++;
+                continue;
+            }
             revoke(held.requestId);
             revoked++;
         }
         directory.removeAllMemberships(p.id());
         return "Offboarded " + p.name() + " (" + p.id() + "): marked as left, removed from "
                 + (removedFrom.isEmpty() ? "no team" : "team " + String.join(", ", removedFrom)) + ", "
-                + revoked + " access grant(s) revoked";
+                + revoked + " access grant(s) revoked"
+                + (kept == 0 ? "" : ", " + kept + " request(s) for shared cloud resources kept for their team");
     }
 
     private static List<String> strings(Object o) {
