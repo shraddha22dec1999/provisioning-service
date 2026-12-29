@@ -149,6 +149,19 @@ class LocalDirectoryServiceTest {
         assertEquals(ProductAccessGroups.baseline().size(), directory.groupsForUser("aman").size());
     }
 
+    @Test
+    void portalKtIsConfirmedPerPersonAndOnlyOnce() {
+        assertEquals(false, directory.portalKt("shraddha").completed());
+
+        LocalDirectoryService.KnowledgeTransferView first = directory.confirmPortalKt("shraddha");
+
+        assertEquals(true, first.completed());
+        assertEquals("shraddha", first.updatedBy());
+        assertEquals(first.updatedAt(), directory.confirmPortalKt("shraddha").updatedAt());
+        assertEquals(1, knowledgeTransfers.count());
+        assertEquals(false, directory.portalKt("aman").completed());
+    }
+
     private static GrantRequest ownerChange(String group, String owner) {
         return new GrantRequest("REQ-1", "iam_catalogue", "Create an AD group", "Change group owner", "amit",
                 true, 0, 0, null, null, null, null, group, null, owner, List.of(), null, null);

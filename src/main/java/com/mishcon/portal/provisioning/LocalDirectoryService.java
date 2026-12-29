@@ -310,6 +310,37 @@ public class LocalDirectoryService {
         return view(saved);
     }
 
+    /** The KT document about this portal, shown on the Knowledge & learning page. */
+    static final String PORTAL_KT = "Self-Service-Portal-Introduction";
+
+    @Transactional(readOnly = true)
+    public KnowledgeTransferView portalKt(String username) {
+        return knowledgeTransfers.findByUserCanonicalNameAndKtCanonicalName(
+                        canonical(username, "username", 256), canonical(PORTAL_KT, "KT name", 128))
+                .map(LocalDirectoryService::view)
+                .orElseGet(() -> new KnowledgeTransferView(PORTAL_KT, false, null, null, null));
+    }
+
+    /** Records that this person says they have read the portal KT. Keeps the first confirmation. */
+    @Transactional
+    public KnowledgeTransferView confirmPortalKt(String username) {
+        KnowledgeTransferView existing = portalKt(username);
+        if (existing.completed()) return existing;
+        String user = required(username, "username", 256);
+        DirectoryKnowledgeTransfer record = new DirectoryKnowledgeTransfer();
+        record.username = user;
+        record.userCanonicalName = canonical(user, "username", 256);
+        record.ktName = PORTAL_KT;
+        record.ktCanonicalName = canonical(PORTAL_KT, "KT name", 128);
+        record.completed = true;
+        record.evidence = "Confirmed as read in the portal";
+        record.updatedBy = user;
+        record.updatedAt = Instant.now();
+        DirectoryKnowledgeTransfer saved = knowledgeTransfers.save(record);
+        events.audit(user, "kt.confirmed", null, "Confirmed they have read the KT document " + PORTAL_KT);
+        return view(saved);
+    }
+
     private DirectoryGroup requireGroup(String name) {
         String key = canonical(name, "group name", 128);
         return groups.findByCanonicalName(key).orElseThrow(() -> ApiException.notFound("Directory group " + name));
