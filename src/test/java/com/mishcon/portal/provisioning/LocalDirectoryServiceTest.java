@@ -162,6 +162,32 @@ class LocalDirectoryServiceTest {
         assertEquals(false, directory.portalKt("aman").completed());
     }
 
+    @Test
+    void oneRequestGrantsAndRevokesSeveralRepositories() {
+        directory.ensureProductGroups();
+        Connector connector = new Connectors().directory(directory);
+        GrantRequest both = repositoryRequest("catalog-service, request-service");
+        both.details().forEach((k, v) -> ProductAccessGroups.repositories(v).forEach(name ->
+                directory.ensureProductGroup(ProductAccessGroups.resourceGroup("Repository", name, "Writers"))));
+        directory.ensureProductGroup(ProductAccessGroups.resourceGroup("Repository", "audit-service", "Writers"));
+
+        connector.grant(both);
+        assertEquals(2, directory.groupsForUser("aman").size());
+
+        assertEquals("ALREADY_MEMBER", assertThrows(ApiException.class,
+                () -> connector.grant(repositoryRequest("audit-service, catalog-service"))).code());
+        assertEquals(2, directory.groupsForUser("aman").size(), "nothing is half granted");
+
+        connector.revoke(both);
+        assertEquals(0, directory.groupsForUser("aman").size());
+    }
+
+    private static GrantRequest repositoryRequest(String repositories) {
+        return new GrantRequest("REQ-1", "app_engg_catalogue", "Grant repository access", "Write access", "shraddha",
+                true, 0, 0, null, null, null, null, null, null, "aman", List.of(), null, null,
+                "aman", java.util.Map.of("repository", repositories));
+    }
+
     private static GrantRequest ownerChange(String group, String owner) {
         return new GrantRequest("REQ-1", "iam_catalogue", "Create an AD group", "Change group owner", "amit",
                 true, 0, 0, null, null, null, null, group, null, owner, List.of(), null, null);

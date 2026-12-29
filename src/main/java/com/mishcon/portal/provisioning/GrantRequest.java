@@ -47,6 +47,14 @@ public record GrantRequest(
                 directoryTargetUser, directoryRequiredKts, expiresAt, person, null, Map.of());
     }
 
+    /** The same grant for one group, when a request covers several repositories. */
+    GrantRequest forGroup(String group) {
+        return new GrantRequest(requestId, catalogueId, capability, option, requester, permanent, months, days, cmdbCiId,
+                freshserviceServiceItemId, opaPath, opaValue, group, directoryGroupDescription,
+                targetUser == null ? directoryTargetUser : targetUser, directoryRequiredKts, expiresAt, person,
+                targetUser, details);
+    }
+
     /** The same grant for someone else: a joiner's baseline access is theirs, not the manager's who asked. */
     GrantRequest forUser(String user, String option) {
         return new GrantRequest(requestId, catalogueId, capability, option, user, permanent, months, days, cmdbCiId,

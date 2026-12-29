@@ -2,6 +2,7 @@ package com.mishcon.portal.provisioning;
 
 import com.mishcon.portal.common.ProductAccessGroups;
 import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -96,13 +97,11 @@ class Connectors {
                     return "Added " + r.directoryTargetUser() + " to " + r.directoryGroupName()
                             + " in the local directory simulator";
                 }
-                String productGroup = ProductAccessGroups.forRequest(r.capability(), r.option(), r.details());
-                if (productGroup != null) {
-                    directory.addMember(r, ProvisioningService.expiry(r, Instant.now()));
-                    return "Added " + r.directoryTargetUser() + " to " + productGroup
-                            + " for " + r.details().getOrDefault("repository",
-                                    r.details().getOrDefault("spaceName", r.details().getOrDefault("projectName", "Product")))
-                            + " in the local AD/Entra simulator";
+                List<String> productGroups = ProductAccessGroups.groupsForRequest(r.capability(), r.option(), r.details());
+                if (!productGroups.isEmpty()) {
+                    directory.addToGroups(r, productGroups, ProvisioningService.expiry(r, Instant.now()));
+                    return "Granted " + r.option() + " to " + r.forGroup(null).directoryTargetUser() + " for "
+                            + resource(r) + " in the local AD/Entra simulator";
                 }
                 log.info("[directory-local] Simulated joiner action {} for {}", r.option(), r.requester());
                 return "Simulated joiner action " + r.option() + " for " + r.requester();
@@ -119,11 +118,11 @@ class Connectors {
                     return "Removed " + r.directoryTargetUser() + " from " + r.directoryGroupName()
                             + " in the local directory simulator";
                 }
-                String productGroup = ProductAccessGroups.forRequest(r.capability(), r.option(), r.details());
-                if (productGroup != null) {
-                    directory.removeMemberIfPresent(r);
-                    return "Removed " + r.directoryTargetUser() + " from " + productGroup
-                            + " in the local AD/Entra simulator";
+                List<String> productGroups = ProductAccessGroups.groupsForRequest(r.capability(), r.option(), r.details());
+                if (!productGroups.isEmpty()) {
+                    productGroups.forEach(group -> directory.removeMemberIfPresent(r.forGroup(group)));
+                    return "Removed " + r.option() + " from " + r.forGroup(null).directoryTargetUser() + " for "
+                            + resource(r) + " in the local AD/Entra simulator";
                 }
                 log.info("[directory-local] REVOKE {} / {} from {}", r.capability(), r.option(), r.requester());
                 return "Revoked " + r.option() + " from " + r.requester() + " (directory-local)";
@@ -137,4 +136,10 @@ class Connectors {
     /** Takes anything the others do not. Keep it last. */
     @Bean @Order(Ordered.LOWEST_PRECEDENCE)
     Connector generic() { return simulated("generic", ""); }
+
+    /** What a Product access request is for: the repositories, space or project. */
+    private static String resource(GrantRequest r) {
+        return r.details().getOrDefault("repository",
+                r.details().getOrDefault("spaceName", r.details().getOrDefault("projectName", "Product")));
+    }
 }

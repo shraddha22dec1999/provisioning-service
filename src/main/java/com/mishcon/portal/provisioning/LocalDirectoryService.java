@@ -132,6 +132,22 @@ public class LocalDirectoryService {
         return held.size();
     }
 
+    /** Adds the person to every group, or to none when they already hold one of them. */
+    @Transactional(noRollbackFor = ApiException.class)
+    public void addToGroups(GrantRequest request, List<String> groupNames, Instant expiresAt) {
+        for (String name : groupNames) {
+            DirectoryGroup group = requireGroup(name);
+            String user = request.forGroup(name).directoryTargetUser();
+            memberships.findByGroupCanonicalNameAndUserCanonicalName(group.canonicalName,
+                            canonical(user, "target username", 256))
+                    .filter(m -> m.expiresAt == null || m.expiresAt.isAfter(Instant.now()))
+                    .ifPresent(m -> {
+                        throw ApiException.conflict("ALREADY_MEMBER", user + " is already a member of " + group.name);
+                    });
+        }
+        groupNames.forEach(name -> addMember(request.forGroup(name), expiresAt));
+    }
+
     /** For revocations: the membership may already be gone, for example because the person left. */
     @Transactional
     public void removeMemberIfPresent(GrantRequest request) {
