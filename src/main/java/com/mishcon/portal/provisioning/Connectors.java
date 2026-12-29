@@ -1,5 +1,6 @@
 package com.mishcon.portal.provisioning;
 
+import com.mishcon.portal.common.ProductAccessGroups;
 import java.time.Instant;
 import java.util.Locale;
 import org.slf4j.Logger;
@@ -30,13 +31,20 @@ class Connectors {
             }
 
             public String grant(GrantRequest r) {
-                log.info("[{}] GRANT {} / {} to {}", name, r.capability(), r.option(), r.requester());
-                return "Granted " + r.option() + " to " + r.requester() + " (" + name + ")";
+                String target = r.targetUser() == null ? r.requester() : r.targetUser();
+                log.info("[{}] SIMULATE {} / {} for {}", name, r.capability(), r.option(), target);
+                String details = r.details().entrySet().stream()
+                        .map(entry -> entry.getKey() + "=" + entry.getValue())
+                        .collect(java.util.stream.Collectors.joining(", "));
+                return "Simulated " + r.option() + " for " + target + " (" + name
+                        + (details.isBlank() ? "" : "; " + details) + "). No external system was changed.";
             }
 
             public String revoke(GrantRequest r) {
-                log.info("[{}] REVOKE {} / {} from {}", name, r.capability(), r.option(), r.requester());
-                return "Revoked " + r.option() + " from " + r.requester() + " (" + name + ")";
+                String target = r.targetUser() == null ? r.requester() : r.targetUser();
+                log.info("[{}] SIMULATE REVOKE {} / {} from {}", name, r.capability(), r.option(), target);
+                return "Simulated revocation of " + r.option() + " from " + target + " (" + name
+                        + "). No external system was changed.";
             }
         };
     }
@@ -47,14 +55,15 @@ class Connectors {
     @Bean @Order(2)
     Connector atlassian() { return simulated("atlassian", "jira", "confluence"); }
 
-    @Bean @Order(3)
+    @Bean @Order(0)
     Connector directory(LocalDirectoryService directory) {
         return new Connector() {
             public String name() { return "directory-local"; }
 
             public boolean supports(String capability) {
                 String c = capability.toLowerCase(Locale.ROOT);
-                return c.contains("ad group") || c.contains("joiner") || c.contains("member")
+                return c.contains("repository") || c.contains("confluence space access")
+                        || c.contains("jira project access") || c.contains("ad group") || c.contains("joiner") || c.contains("member")
                         || c.contains("leaver journey");
             }
 
@@ -87,6 +96,14 @@ class Connectors {
                     return "Added " + r.directoryTargetUser() + " to " + r.directoryGroupName()
                             + " in the local directory simulator";
                 }
+                String productGroup = ProductAccessGroups.forRequest(r.capability(), r.option(), r.details());
+                if (productGroup != null) {
+                    directory.addMember(r, ProvisioningService.expiry(r, Instant.now()));
+                    return "Added " + r.directoryTargetUser() + " to " + productGroup
+                            + " for " + r.details().getOrDefault("repository",
+                                    r.details().getOrDefault("spaceName", r.details().getOrDefault("projectName", "Product")))
+                            + " in the local AD/Entra simulator";
+                }
                 log.info("[directory-local] Simulated joiner action {} for {}", r.option(), r.requester());
                 return "Simulated joiner action " + r.option() + " for " + r.requester();
             }
@@ -98,9 +115,15 @@ class Connectors {
                             + " in the local lifecycle simulator";
                 }
                 if (r.capability().equalsIgnoreCase("Add member to AD group")) {
-                    directory.removeMember(r);
+                    directory.removeMemberIfPresent(r);
                     return "Removed " + r.directoryTargetUser() + " from " + r.directoryGroupName()
                             + " in the local directory simulator";
+                }
+                String productGroup = ProductAccessGroups.forRequest(r.capability(), r.option(), r.details());
+                if (productGroup != null) {
+                    directory.removeMemberIfPresent(r);
+                    return "Removed " + r.directoryTargetUser() + " from " + productGroup
+                            + " in the local AD/Entra simulator";
                 }
                 log.info("[directory-local] REVOKE {} / {} from {}", r.capability(), r.option(), r.requester());
                 return "Revoked " + r.option() + " from " + r.requester() + " (directory-local)";

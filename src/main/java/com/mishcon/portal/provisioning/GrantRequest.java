@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 
 /** What to grant. Built from a ProvisioningRequested event, and stored on each job so it can be retried. */
 public record GrantRequest(
@@ -29,12 +30,27 @@ public record GrantRequest(
         List<String> directoryRequiredKts,
         Instant expiresAt,
         /** Optional. Set for joiner and leaver requests. */
-        PersonChange person) {
+        PersonChange person,
+        String targetUser,
+        Map<String, String> details) {
+    public GrantRequest {
+        details = details == null ? Map.of() : Map.copyOf(details);
+    }
+
+    public GrantRequest(String requestId, String catalogueId, String capability, String option, String requester,
+                        boolean permanent, int months, int days, String cmdbCiId, String freshserviceServiceItemId,
+                        String opaPath, Object opaValue, String directoryGroupName, String directoryGroupDescription,
+                        String directoryTargetUser, List<String> directoryRequiredKts, Instant expiresAt,
+                        PersonChange person) {
+        this(requestId, catalogueId, capability, option, requester, permanent, months, days, cmdbCiId,
+                freshserviceServiceItemId, opaPath, opaValue, directoryGroupName, directoryGroupDescription,
+                directoryTargetUser, directoryRequiredKts, expiresAt, person, null, Map.of());
+    }
 
     /** The same grant for someone else: a joiner's baseline access is theirs, not the manager's who asked. */
     GrantRequest forUser(String user, String option) {
         return new GrantRequest(requestId, catalogueId, capability, option, user, permanent, months, days, cmdbCiId,
                 freshserviceServiceItemId, opaPath, opaValue, directoryGroupName, directoryGroupDescription,
-                directoryTargetUser, directoryRequiredKts, expiresAt, person);
+                directoryTargetUser, directoryRequiredKts, expiresAt, person, targetUser, details);
     }
 }

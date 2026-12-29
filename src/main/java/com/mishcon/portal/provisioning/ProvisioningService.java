@@ -34,14 +34,16 @@ public class ProvisioningService {
     private final OpaClient opa;
     private final EventPublisher events;
     private final ObjectMapper json;
+    private final LocalDirectoryService directory;
 
     public ProvisioningService(JobRepository jobs, List<Connector> connectors, OpaClient opa, EventPublisher events,
-                               ObjectMapper json) {
+                               ObjectMapper json, LocalDirectoryService directory) {
         this.jobs = jobs;
         this.connectors = connectors;
         this.opa = opa;
         this.events = events;
         this.json = json;
+        this.directory = directory;
     }
 
     /** Picks the first connector that supports the capability. The generic one is last and takes anything. */
@@ -74,7 +76,7 @@ public class ProvisioningService {
                 e.permanent(), e.months(), e.days(), e.cmdbCiId(), e.freshserviceServiceItemId(),
                 e.opaPath(), e.opaValue(), e.directoryGroupName(),
                 e.directoryGroupDescription(), e.directoryTargetUser(), e.directoryRequiredKts(), e.expiresAt(),
-                e.person()));
+                e.person(), e.targetUser(), e.details()));
     }
 
     @Transactional
@@ -83,7 +85,8 @@ public class ProvisioningService {
         j.requestId = r.requestId();
         j.capability = r.capability();
         j.optionName = r.option();
-        j.requester = r.requester();
+        // The person who holds the access, so that offboarding them (not whoever asked) revokes it.
+        j.requester = r.targetUser() == null || r.targetUser().isBlank() ? r.requester() : r.targetUser();
         try {
             j.requestJson = json.writeValueAsString(r);
         } catch (JsonProcessingException e) {
@@ -124,10 +127,13 @@ public class ProvisioningService {
                 r.requestId(), saved.message);
         // request-service tells the people concerned when a joiner or leaver change is done.
         if (r.person() == null || !succeeded) {
-            events.notify(r.requester(), directoryAction
-                            ? "Directory change " + (succeeded ? "completed" : "failed")
-                            : "Access " + (succeeded ? "granted" : "failed"),
-                    r.requestId() + ": " + saved.message);
+            String subject = directoryAction
+                    ? "Directory change " + (succeeded ? "completed" : "failed")
+                    : "Access " + (succeeded ? "granted" : "failed");
+            events.notify(r.requester(), subject, r.requestId() + ": " + saved.message);
+            if (r.targetUser() != null && !r.targetUser().equals(r.requester())) {
+                events.notify(r.targetUser(), subject, r.requestId() + ": " + saved.message);
+            }
         }
         publishCompleted(saved);
         return saved;
@@ -179,6 +185,7 @@ public class ProvisioningService {
         return "access." + (j.status == Job.Status.SUCCEEDED ? "granted" : "failed");
     }
 
+    static final String PRODUCT_TEAM = "app_engg";
     static final String BASELINE = "accounts and mailbox, baseline groups and MFA";
 
     /**
@@ -197,6 +204,9 @@ public class ProvisioningService {
         if (!members.contains(p.id())) {
             members.add(p.id());
             opa.putData("teams/" + p.team() + "/members", members);
+        }
+        if (PRODUCT_TEAM.equals(p.team())) {
+            directory.addProductBaselineMembership(p.id());
         }
         String granted = connectorFor(r.capability()).grant(r.forUser(p.id(), BASELINE));
         return "Onboarded " + p.name() + " (" + p.id() + ") to team " + p.team() + ". " + granted;
@@ -233,6 +243,7 @@ public class ProvisioningService {
             revoke(held.requestId);
             revoked++;
         }
+        directory.removeAllMemberships(p.id());
         return "Offboarded " + p.name() + " (" + p.id() + "): marked as left, removed from "
                 + (removedFrom.isEmpty() ? "no team" : "team " + String.join(", ", removedFrom)) + ", "
                 + revoked + " access grant(s) revoked";
@@ -246,6 +257,24 @@ public class ProvisioningService {
     private void publishCompleted(Job j) {
         events.publish(Topics.PROVISIONING_COMPLETED, j.requestId, new ProvisioningCompleted(EventPublisher.newId(),
                 Instant.now(), j.requestId, j.id, ProvisioningCompleted.Status.valueOf(j.status.name()), j.message, j.expiresAt));
+    }
+
+    /**
+     * Every 5 minutes: everyone on the Product team holds the baseline read groups, however they
+     * joined (portal request, people register or seed data), and people who have left hold none.
+     */
+    @Scheduled(fixedDelay = 300_000, initialDelay = 10_000)
+    public void syncProductBaseline() {
+        try {
+            List<String> leavers = strings(opa.getData("platform/leavers"));
+            directory.ensureProductGroups();
+            strings(opa.getData("teams/" + PRODUCT_TEAM + "/members")).stream()
+                    .filter(member -> !leavers.contains(member))
+                    .forEach(directory::addProductBaselineMembership);
+            leavers.forEach(directory::removeAllMemberships);
+        } catch (RuntimeException e) {
+            log.warn("Product baseline access not synced, will try again: {}", e.getMessage());
+        }
     }
 
     /** Every hour: take away access whose end date has passed. */
