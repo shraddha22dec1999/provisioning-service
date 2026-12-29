@@ -17,6 +17,12 @@ public class PortalKnowledgeController {
         return directory.portalKt(user);
     }
 
+    /** Internal: request-service asks before it accepts an access request. */
+    @GetMapping("/internal/{username}")
+    public LocalDirectoryService.KnowledgeTransferView statusOf(@PathVariable String username) {
+        return directory.portalKt(username);
+    }
+
     /** People confirm for themselves only: there is no username to pass. */
     @PostMapping("/confirmation")
     public LocalDirectoryService.KnowledgeTransferView confirm(@RequestHeader("X-User") String user) {
